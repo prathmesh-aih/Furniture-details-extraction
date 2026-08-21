@@ -1,0 +1,93 @@
+# ============================================================
+# Furniture Catalog Extraction — Microservices Docker Compose
+# Mizuho Architecture: Isolated Redis, API Gateway, Scheduler,
+# Scalable Worker Pool, and Streamlit UI
+# ============================================================
+
+services:
+
+  # ── Redis Server ──────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: pdf_redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── API Gateway (FastAPI on port 8000) ───────────────────
+  api_gateway:
+    build:
+      context: .
+      dockerfile: services/api_gateway/Dockerfile
+    container_name: pdf_api_gateway
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - shared_data:/app/shared_data
+      - ./costing:/app/costing
+    env_file:
+      - .env
+    restart: unless-stopped
+
+  # ── Round-Robin Scheduler ────────────────────────────────
+  scheduler:
+    build:
+      context: .
+      dockerfile: services/scheduler/Dockerfile
+    container_name: pdf_scheduler
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    restart: unless-stopped
+
+  # ── Worker Pool (4 replicas = 4 catalog jobs in parallel) 
+  worker:
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - shared_data:/app/shared_data
+      - ./costing:/app/costing
+    env_file:
+      - .env
+    restart: unless-stopped
+    deploy:
+      replicas: 4
+
+  # ── Streamlit UI (Port 8501) ─────────────────────────────
+  ui:
+    build:
+      context: .
+      dockerfile: services/ui/Dockerfile
+    container_name: pdf_ui
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api_gateway
+    volumes:
+      - ./costing:/app/costing
+    env_file:
+      - .env
+    restart: unless-stopped
+
+# ── Shared Data Volumes ──────────────────────────────────
+volumes:
+  shared_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./shared_data

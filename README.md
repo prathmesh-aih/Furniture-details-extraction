@@ -1,81 +1,119 @@
-# Furniture Pricelist PDF → Excel (POC)
+# Furniture Catalog PDF Extraction System (Mizuho Microservices Architecture)
 
-Upload a multi-page furniture pricelist PDF and get back a filled Excel sheet
-matching a fixed 19-column schema, even when info like brand name only
-appears once (e.g. a cover page) rather than on every product page.
+Production-grade, microservices-based PDF extraction pipeline designed to process large PDF catalogs (200–500+ pages) into the client's Excel template (`Int.Pricing.Template..xlsx`).
 
-## How it works
+Built following the **Mizuho project architecture**, featuring a decoupled REST API Gateway, pure Python Redis Round-Robin task dispatcher (no Celery required), multi-worker container scaling, and stateful multi-page product continuation.
 
-1. **`pdf_utils.py`** — renders every PDF page to an image (for the vision
-   model) and extracts raw text (cheap hint text).
-2. **`extractor.py`** — sends each page image + a running "context" object
-   (brand, currency, PL year, date) to a vision-capable model on Azure
-   OpenAI (`gpt-4o-mini` by default). The model returns structured JSON: the
-   product rows on that page, PLUS any updates to the context. If a page
-   doesn't restate the brand name, the last known value is reused
-   automatically.
-3. **`pipeline.py`** — loops through pages sequentially (so context carries
-   forward correctly), aggregates every row into a single DataFrame, and
-   writes an Excel file with a second "Needs Review" sheet for anything the
-   model flagged as uncertain.
-4. **`app.py`** — Streamlit UI: upload PDF, optionally test on a page range
-   first, watch progress, preview results, download the Excel file.
+---
 
-## Setup
+## Directory Architecture
 
-```bash
-pip install -r requirements.txt
-
-export AZURE_OPENAI_ENDPOINT="https://<your-resource>.openai.azure.com"
-export AZURE_OPENAI_API_KEY="<your-key>"
-export AZURE_OPENAI_DEPLOYMENT="gpt-4o-mini"   # your deployment name, not the base model name
-# optional, defaults to a JSON-mode + vision compatible version:
-export AZURE_OPENAI_API_VERSION="2024-08-01-preview"
-
-streamlit run app.py
+```text
+Furniture-details-extraction/
+├── shared/                         # Shared Core Extraction Package
+│   ├── __init__.py
+│   ├── schema.py                   # Client template schema & ActiveProductState
+│   ├── pdf_utils.py                # PyMuPDF renderer & page layout chunking
+│   ├── extractor.py                # Multimodal vision model prompt generator & response parser
+│   ├── pipeline.py                 # Stateful multi-page extraction engine
+│   └── excel_builder.py            # Client template Excel export writer
+│
+├── services/                       # Microservice Layer
+│   ├── api_gateway/                # FastAPI REST API Gateway (Port 8000)
+│   │   ├── app/
+│   │   │   ├── __init__.py
+│   │   │   └── main.py             # Upload, queue submission, status, download endpoints
+│   │   └── Dockerfile
+│   │
+│   ├── scheduler/                  # Mizuho Round-Robin Dispatcher
+│   │   ├── scheduler.py            # Round-robin algorithm iterating active_sessions_set
+│   │   └── Dockerfile
+│   │
+│   ├── worker/                     # Scalable Background Worker Pool
+│   │   ├── worker.py               # Worker loop popping from global_work_queue
+│   │   └── Dockerfile
+│   │
+│   └── ui/                         # Streamlit Web UI Dashboard (Port 8501)
+│       ├── app.py                  # Web upload, live queue progress dashboard, download
+│       └── Dockerfile
+│
+├── shared_data/                    # Host-bound volume for uploads and output spreadsheets
+│   ├── uploads/
+│   └── outputs/
+│
+├── docker-compose.yml              # Microservice stack orchestration (Redis, API, Scheduler, Worker, UI)
+├── .env                            # Azure OpenAI credentials & environment configuration
+├── requirements.txt                # Unified production dependencies
+└── README.md                       # Architecture & execution guide
 ```
 
-In Azure AI Foundry, deploy `gpt-4o-mini` under **Models + endpoints** and
-use the deployment name you chose (it doesn't have to match the base model
-name) as `AZURE_OPENAI_DEPLOYMENT`. The sidebar will show a green check once
-these env vars are detected.
+---
 
-## Recommended first run
+## Key Mizuho Patterns Implemented
 
-Before pointing this at your full 100+ page PDF:
+1. **Pure Python Redis Round-Robin Queueing (No Celery)**:
+   - Enqueues jobs per catalog session into Redis `pending_tasks:{user_id}:{session_id}` and `active_sessions_set`.
+   - The `scheduler.py` service iterates over active sessions in a fair Round-Robin loop and dispatches tasks to `global_work_queue`.
+   - Worker containers pop from `global_work_queue` and process PDF catalog chunks in parallel.
 
-1. Check the **"Limit to a page range"** box in the sidebar and test on
-   ~10-15 pages that span a few different product/layout types you know are
-   in the document (e.g. the export grid style, the tessuto/pelle matrix
-   style, the finish-swatch style).
-2. Check the **"Needs review"** tab — this is where mis-parsed or ambiguous
-   pages show up. Spot-check a handful of "high confidence" rows too, not
-   just the flagged ones.
-3. Once accuracy looks good on the subset, uncheck the page-range limit and
-   run the full document.
+2. **Stateful Multi-Page Item Continuation (`ActiveProductState`)**:
+   - Solves multi-page item boundary splits where product headers, codes, and technical drawings appear on Page N, while category price tables (Cat.1, Cat.2, Pelle, Fabric) continue onto Page N+1 or N+2.
+   - Automatically carries forward active product state to eliminate missing rows or hallucinated product codes.
 
-## Known limitations / things to tune next
+3. **Client Excel Template Alignment (`Int.Pricing.Template..xlsx`)**:
+   - Aligns extracted data directly with `Int.Pricing.Template..xlsx` column order and header specifications (including exact padding like `'List Price '`).
 
-- **Cost/speed**: one vision call per page. For 100+ pages this means
-  100+ API calls — expect it to take a while and to cost more than a plain
-  text-based parser. A cheap optimization: use `pdf_utils.page_looks_empty_of_products`
-  (or a smarter classifier) to skip pages with no extractable text before
-  spending a vision call on them.
-- **Model choice**: the deployment is read from `AZURE_OPENAI_DEPLOYMENT`
-  (default `gpt-4o-mini`) so you can point at a different Azure deployment
-  (e.g. a full `gpt-4o` or `gpt-5` deployment) without touching code —
-  gpt-4o-mini is cheap/fast for iterating on the prompt, but a stronger
-  vision model may parse dense technical drawings more reliably for the
-  final run.
-- **Layout drift**: the prompt in `extractor.py` encodes the domain
-  knowledge we've built up so far (COM/tessuto/pelle, Cat.# vs Cat.letter
-  grade conventions, etc). If your PDF has a layout style not covered yet,
-  extend the `SYSTEM_PROMPT` with a short note about it rather than
-  starting over.
-- **Dimensions from drawings**: the model reads dimension lines off
-  technical drawings, which is inherently less reliable than reading a
-  clean table cell. Treat dimension columns as a good first draft, not
-  ground truth, especially on lower `_confidence` rows.
-- **No dedup logic yet**: if the same product legitimately spans multiple
-  pages (continuation), rows are not currently merged/deduped — check the
-  "Needs Review" sheet and the `_source_page` column if you see repeats.
+---
+
+## Quick Start & Docker Deployment
+
+### Environment Configuration (`.env`)
+Create or verify `.env` in the root directory:
+```ini
+AZURE_OPENAI_ENDPOINT=https://your-azure-openai.openai.azure.com/
+AZURE_OPENAI_API_KEY=your_api_key_here
+AZURE_OPENAI_DEPLOYMENT=gpt-4o-mini
+AZURE_OPENAI_API_VERSION=2024-12-01-preview
+```
+
+### Launch Microservice Stack (Direct Terminal Logs)
+To run the containers with **live logs streamed directly into your terminal**, run without the `-d` (detached) flag:
+
+```bash
+# Build and launch all services with live terminal logs attached
+docker compose up --build --scale worker=4
+```
+
+*(If you ever want to run in detached background mode instead, simply add `-d` at the end: `docker compose up --scale worker=4 -d`)*
+
+
+### Microservice Endpoints:
+- **Streamlit Web UI**: `http://localhost:8501`
+- **FastAPI REST API**: `http://localhost:8000/docs`
+- **Redis Queue**: `localhost:6379`
+
+---
+
+## REST API Integration
+
+### 1. Submit Catalog Job
+`POST /api/v1/extract`
+```bash
+curl -X POST "http://localhost:8000/api/v1/extract" \
+  -F "file=@/path/to/catalog.pdf" \
+  -F "user_id=client_app" \
+  -F "page_start=1" \
+  -F "page_end=20"
+```
+
+### 2. Check Job Status
+`GET /api/v1/jobs/{job_id}/status`
+```bash
+curl "http://localhost:8000/api/v1/jobs/<job_id>/status"
+```
+
+### 3. Download Extracted Excel
+`GET /api/v1/jobs/{job_id}/download`
+```bash
+curl -O "http://localhost:8000/api/v1/jobs/<job_id>/download"
+```
