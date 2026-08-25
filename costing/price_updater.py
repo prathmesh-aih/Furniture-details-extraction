@@ -41,26 +41,6 @@ def update_model_prices():
             "max_output_tokens": details.get("max_output_tokens")
         }
 
-    # Add custom internal/team model definitions
-    full_price_list["gpt-5.6-luna"] = {
-        "litellm_provider": "openai",
-        "mode": "chat",
-        "input_cost_per_token": 0.000001,
-        "output_cost_per_token": 0.000006,
-        "max_tokens": 128000,
-        "max_input_tokens": 1050000,
-        "max_output_tokens": 128000
-    }
-    full_price_list["gpt-5.6-luna-glo-std"] = {
-        "litellm_provider": "azure",
-        "mode": "chat",
-        "input_cost_per_token": 0.000001,
-        "output_cost_per_token": 0.000006,
-        "max_tokens": 128000,
-        "max_input_tokens": 1050000,
-        "max_output_tokens": 128000
-    }
-
     try:
         os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True) 
         
@@ -69,8 +49,26 @@ def update_model_prices():
             
         print(f"Model prices updated successfully! {len(full_price_list)} models saved to {OUTPUT_FILE}")
 
+        # Inspection print for user verification
+        print("--- Fetched Model Price Rates Inspection ---")
+        for inspect_key in ["gpt-5.6-luna", "gpt-5.4", "gpt-4o", "gpt-4o-mini"]:
+            match_data = full_price_list.get(inspect_key)
+            if not match_data:
+                for k, v in full_price_list.items():
+                    if inspect_key.lower() in k.lower():
+                        match_data = v
+                        inspect_key = k
+                        break
+            if match_data:
+                in_c = match_data.get('input_cost_per_token', 0.0)
+                out_c = match_data.get('output_cost_per_token', 0.0)
+                print(f" [+] Model: {inspect_key:<20} | In: ${in_c:.8f} (${in_c*1e6:>6.2f}/1M) | Out: ${out_c:.8f} (${out_c*1e6:>6.2f}/1M)")
+
+
+
     except Exception as e:
         print(f"Error saving price file: {e}")
+
 
 if __name__ == "__main__":
     update_model_prices()

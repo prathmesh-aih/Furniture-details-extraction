@@ -98,20 +98,51 @@ class CostManager:
 
         self.logger=[]  
 
+    def _resolve_full_model_name(self, model_name: str) -> str | None:
+        if not model_name:
+            return None
+        
+        # 1. Direct exact match in cost_data
+        if model_name in self.cost_data:
+            return model_name
+        
+        # Direct lookup in map if map points to valid cost_data
+        mapped_name = self.map.get(model_name)
+        if mapped_name and mapped_name in self.cost_data:
+            mapped_prov = str(self.cost_data[mapped_name].get("litellm_provider", "")).lower()
+            if mapped_prov in ["azure", "openai"]:
+                return mapped_name
+
+        # 2. Stage 1: Prioritize azure or openai provider matching keys
+        for k, v in self.cost_data.items():
+            prov = str(v.get("litellm_provider", "")).lower()
+            if prov in ["azure", "openai"] and (model_name.lower() in k.lower() or k.lower().endswith(model_name.lower())):
+                return k
+
+        # 3. Mapped fallback if available
+        if mapped_name and mapped_name in self.cost_data:
+            return mapped_name
+
+        # 4. Stage 2: Fallback to any provider substring match
+        for k in self.cost_data.keys():
+            if model_name.lower() in k.lower() or k.lower().endswith(model_name.lower()):
+                return k
+
+        return None
+
+    def get_model_details(self, model_name: str) -> dict | None:
+        full_model_name = self._resolve_full_model_name(model_name)
+        if full_model_name and full_model_name in self.cost_data:
+            details = self.cost_data[full_model_name].copy()
+            details["resolved_model_name"] = full_model_name
+            return details
+        return None
+
     def log_usage(self, model_name, input_tokens, output_tokens, filename="Unknown_File"):
         """
         Logs usage with a specific filename tag.
         """
-        full_model_name = self.map.get(model_name)
-        if full_model_name is None:
-            if model_name in self.cost_data:
-                full_model_name = model_name
-            else:
-                for k in self.cost_data.keys():
-                    if model_name and (model_name.lower() in k.lower() or k.lower().endswith(model_name.lower())):
-                        full_model_name = k
-                        break
-
+        full_model_name = self._resolve_full_model_name(model_name)
         if full_model_name is None:
             print(f"Warning: Model short-name '{model_name}' not found in price map. Skipping cost.")
             return
@@ -120,6 +151,7 @@ class CostManager:
         if model_costs is None:
             print(f"Warning: Model full-name '{full_model_name}' not found in cost data. Skipping cost.")
             return
+
 
         input_cost = model_costs.get("input_cost_per_token", 0.0) * input_tokens
         output_cost = model_costs.get("output_cost_per_token", 0.0) * output_tokens

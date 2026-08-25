@@ -63,8 +63,25 @@ def run_worker(rc: redis.Redis):
             log.info("=" * 70)
             log.info(f"⏱️ JOB STARTED: {start_dt.strftime('%Y-%m-%d %H:%M:%S')}")
             log.info(f"📋 Job ID: {job_id} | File: {os.path.basename(file_path)}")
-            log.info(f"🤖 Deployment: {deployment} | Model for Costing: {model_name}")
+            log.info(f"🤖 Azure Deployment: {deployment} | Model for Costing: {model_name}")
+            
+            model_details = cost_manager.get_model_details(model_name)
+            if model_details:
+                res_name = model_details.get("resolved_model_name", model_name)
+                prov = model_details.get("litellm_provider", "N/A")
+                mode = model_details.get("mode", "N/A")
+                in_rate = model_details.get("input_cost_per_token", 0.0)
+                out_rate = model_details.get("output_cost_per_token", 0.0)
+                in_1m = in_rate * 1_000_000
+                out_1m = out_rate * 1_000_000
+                log.info(f"💵 Model Pricing Rates Loaded for '{res_name}':")
+                log.info(f"   • Provider: {prov} | Mode: {mode}")
+                log.info(f"   • Input Rate:  ${in_rate:.8f} / token (${in_1m:.4f} / 1M tokens)")
+                log.info(f"   • Output Rate: ${out_rate:.8f} / token (${out_1m:.4f} / 1M tokens)")
+            else:
+                log.warning(f"⚠️ Pricing details for model '{model_name}' could not be resolved from model_prices.json!")
             log.info("=" * 70)
+
 
             rc.hset(f"job_status:{job_id}", mapping={
                 "status": "PROCESSING",
